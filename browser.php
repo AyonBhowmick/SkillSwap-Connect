@@ -1,15 +1,21 @@
 <?php
-session_start(); 
-include "db.php";
+require_once "auth.php";
 
 // -----------------------------
-// Check if user is logged in
+// Who is browsing? (public page, login optional)
 // -----------------------------
-$isLoggedIn = isset($_SESSION['uid']);
-$userRole = $_SESSION['role'] ?? '';
-$userId = (int)($_SESSION['uid'] ?? 0);
+$isLoggedIn = false;
+$userRole   = '';
+$userId     = 0;
+if (!empty($_SESSION['uid'])) {
+    $u = find_one('users', ['_id' => (int)$_SESSION['uid'], 'is_active' => 1], ['projection' => ['role' => 1]]);
+    if ($u) {
+        $isLoggedIn = true;
+        $userRole   = $u['role'];
+        $userId     = (int)$u['_id'];
+    }
+}
 
-// Messages
 $successMsg = "";
 $errorMsg = "";
 
@@ -17,98 +23,113 @@ $errorMsg = "";
 // HANDLE ALL POST REQUESTS
 // -----------------------------
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    
-    // 1. ADD REQUEST LOGIC
-    if (isset($_POST['request_to_learn'])) {
-        if (!$isLoggedIn) {
-            $errorMsg = "Please login first to request a skill.";
-        } elseif ($userRole !== 'learner') {
-            $errorMsg = "Only Learners can request skills.";
+    verify_csrf();
+
+    if (!$isLoggedIn || $userRole !== 'learner') {
+        $errorMsg = $isLoggedIn ? "Only Learners can do this." : "Please login first to request a skill.";
+    }
+
+    // 1. ADD REQUEST
+    elseif (isset($_POST['request_to_learn'])) {
+        $skillId = (int)post_str('skill_id');
+        $desc    = substr(post_str('description'), 0, 300);
+        $skill   = find_one('mentor_skills', ['_id' => $skillId] + visible_skill_filter());
+
+        if (!$skill) {
+            $errorMsg = "This skill is not available.";
+        } elseif (col('skill_requests')->countDocuments(['learner_id' => $userId, 'mentor_skill_id' => $skillId]) > 0) {
+            $errorMsg = "You already have a request for this skill.";
         } else {
-            $skillId = (int)($_POST['skill_id'] ?? 0);
-            $desc = trim($_POST['description'] ?? "");
-            if (strlen($desc) > 300) $desc = substr($desc, 0, 300);
-            $descSafe = mysqli_real_escape_string($conn, $desc);
-
-            if ($skillId > 0) {
-                $skillQ = "SELECT ms.id, ms.skill_name FROM mentor_skills ms JOIN users u ON u.id = ms.mentor_id WHERE ms.id = $skillId AND u.role = 'mentor' AND u.is_active = 1 LIMIT 1";
-                $skillRes = mysqli_query($conn, $skillQ);
-
-                if ($skillRes && mysqli_num_rows($skillRes) == 1) {
-                    $skillRow = mysqli_fetch_assoc($skillRes);
-                    $skillNameSafe = mysqli_real_escape_string($conn, $skillRow['skill_name']);
-
-                    $dupQ = "SELECT id FROM skill_requests WHERE learner_id = $userId AND mentor_skill_id = $skillId AND status = 'Pending' LIMIT 1";
-                    if (mysqli_num_rows(mysqli_query($conn, $dupQ)) > 0) {
-                        $errorMsg = "You already have a Pending request for this skill.";
-                    } else {
-                        $insQ = "INSERT INTO skill_requests (learner_id, mentor_skill_id, skill_name, description, status) VALUES ($userId, $skillId, '$skillNameSafe', '$descSafe', 'Pending')";
-                        if (mysqli_query($conn, $insQ)) {
-                             header("Location: browser.php?msg=success"); // Redirect to prevent resubmit
-                             exit();
-                        }
-                        else $errorMsg = "Request failed.";
-                    }
-                }
-            }
+            col('skill_requests')->insertOne([
+                '_id'              => next_id('skill_requests'),
+                'learner_id'       => $userId,
+                'mentor_skill_id'  => $skillId,
+                'skill_name'       => $skill['skill_name'],
+                'description'      => $desc,
+                'status'           => 'Pending',
+                'progress_percent' => 0,
+                'is_completed'     => 0,
+                'requested_at'     => now(),
+            ]);
+            redirect("browser.php?msg=success");   // Redirect to prevent resubmit
         }
     }
 
-    // 2. CANCEL REQUEST LOGIC
-    if (isset($_POST['cancel_request'])) {
-        $skillId = (int)($_POST['skill_id'] ?? 0);
-        $delQ = "DELETE FROM skill_requests WHERE learner_id = $userId AND mentor_skill_id = $skillId AND status = 'Pending'";
-        if (mysqli_query($conn, $delQ)) {
-            header("Location: browser.php?msg=cancelled");
-            exit();
-        } else {
-            $errorMsg = "Could not cancel request.";
-        }
+    // 2. CANCEL REQUEST (only my own pending one)
+    elseif (isset($_POST['cancel_request'])) {
+        $skillId = (int)post_str('skill_id');
+        $req = find_one('skill_requests', ['learner_id' => $userId, 'mentor_skill_id' => $skillId, 'status' => 'Pending']);
+        if ($req) delete_request($req['_id']);
+        redirect("browser.php?msg=cancelled");
     }
 
-    // 3. POST CUSTOM DEMAND LOGIC (Fixed Placement)
-    if (isset($_POST['post_demand'])) {
-        if ($isLoggedIn && $userRole === 'learner') {
-            $skillName = mysqli_real_escape_string($conn, trim($_POST['demand_skill']));
-            $skillDesc = mysqli_real_escape_string($conn, trim($_POST['demand_desc']));
-            
-            if (!empty($skillName)) {
-                $ins = mysqli_query($conn, "INSERT INTO learner_demands (learner_id, skill_name, description) VALUES ($userId, '$skillName', '$skillDesc')");
-                if ($ins) {
-                    header("Location: browser.php?msg=demand_posted");
-                    exit();
-                } else {
-                    $errorMsg = "Failed to post demand.";
-                }
-            }
+    // 3. POST CUSTOM DEMAND
+    elseif (isset($_POST['post_demand'])) {
+        $skillName = substr(post_str('demand_skill'), 0, 100);
+        $skillDesc = substr(post_str('demand_desc'), 0, 500);
+        if (strlen($skillName) < 2) {
+            $errorMsg = "Skill name must be at least 2 characters.";
+        } else {
+            col('learner_demands')->insertOne([
+                '_id'         => next_id('learner_demands'),
+                'learner_id'  => $userId,
+                'skill_name'  => $skillName,
+                'description' => $skillDesc,
+                'created_at'  => now(),
+            ]);
+            redirect("browser.php?msg=demand_posted");
         }
     }
 }
 
 // Success message handling from Redirects
-if(isset($_GET['msg'])){
-    if($_GET['msg'] == 'success') $successMsg = "Request sent successfully!";
-    if($_GET['msg'] == 'cancelled') $successMsg = "Request cancelled successfully.";
-    if($_GET['msg'] == 'demand_posted') $successMsg = "Your demand has been posted! Mentors will see this.";
+$flashMap = [
+    'success'       => "Request sent successfully!",
+    'cancelled'     => "Request cancelled successfully.",
+    'demand_posted' => "Your demand has been posted! Mentors will see this.",
+];
+$msgKey = is_string($_GET['msg'] ?? null) ? $_GET['msg'] : '';
+if (isset($flashMap[$msgKey])) {
+    $successMsg = $flashMap[$msgKey];
 }
 
 // -----------------------------
-// Data Fetching
+// Data Fetching: only approved skills of active mentors
 // -----------------------------
-$search = trim($_GET['search'] ?? "");
-$searchSafe = mysqli_real_escape_string($conn, substr($search, 0, 100));
-
-$sql = "SELECT ms.id, ms.skill_name, ms.skill_level, ms.description, u.first_name, u.last_name 
-        FROM mentor_skills ms JOIN users u ON u.id = ms.mentor_id 
-        WHERE u.role = 'mentor' AND u.is_active = 1 ";
+$search  = substr(trim(is_string($_GET['search'] ?? null) ? $_GET['search'] : ""), 0, 100);
+$visible = visible_skill_filter();
+$filter  = $visible;
 
 if ($search !== "") {
-    $sql .= " AND (ms.skill_name LIKE '%$searchSafe%' OR ms.skill_level LIKE '%$searchSafe%' OR ms.description LIKE '%$searchSafe%' OR u.first_name LIKE '%$searchSafe%' OR u.last_name LIKE '%$searchSafe%') ";
+    // Case-insensitive "contains" search; user text is escaped so it is never treated as a regex.
+    $rx = new MongoDB\BSON\Regex(preg_quote($search), 'i');
+    $mentorHits = [];
+    foreach (col('users')->find(['role' => 'mentor', '$or' => [['first_name' => $rx], ['last_name' => $rx]]], ['projection' => ['_id' => 1]]) as $u) {
+        $mentorHits[] = (int)$u['_id'];
+    }
+    $filter['$or'] = [
+        ['skill_name' => $rx], ['skill_level' => $rx], ['description' => $rx],
+        ['mentor_id' => ['$in' => $mentorHits]],
+    ];
 }
-$sql .= " ORDER BY ms.id DESC LIMIT 50";
-$q = mysqli_query($conn, $sql);
+$skills  = find_all('mentor_skills', $filter, ['sort' => ['_id' => -1], 'limit' => 50]);
+$mentors = users_by_id(array_column($skills, 'mentor_id'));
+foreach ($skills as &$row) {
+    $row['first_name'] = $mentors[(int)$row['mentor_id']]['first_name'] ?? '';
+    $row['last_name']  = $mentors[(int)$row['mentor_id']]['last_name'] ?? '';
+}
+unset($row);
 
-$totalSkills = mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) as total FROM mentor_skills ms JOIN users u ON u.id = ms.mentor_id WHERE u.role = 'mentor' AND u.is_active = 1"))['total'];
+$totalSkills = col('mentor_skills')->countDocuments($visible);
+
+// My existing requests, keyed by skill id
+$myStatus = [];
+if ($isLoggedIn && $userRole === 'learner') {
+    foreach (col('skill_requests')->find(['learner_id' => $userId, 'mentor_skill_id' => ['$ne' => null]]) as $r) {
+        $myStatus[(int)$r['mentor_skill_id']] = $r['status'];
+    }
+}
+?>
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -146,7 +167,7 @@ $totalSkills = mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) as total 
     <a href="index.php" class="logo">SkillSwap</a>
     <div class="nav">
         <?php if($isLoggedIn): ?>
-            <a href="<?php echo $userRole; ?>.php">Dashboard</a>
+            <a href="<?php echo e(dashboard_for($userRole)); ?>">Dashboard</a>
             <a href="logout.php">Logout</a>
         <?php else: ?>
             <a href="login.php">Login</a>
@@ -159,11 +180,11 @@ $totalSkills = mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) as total 
 <div class="container">
     <div class="page-title">
         <h1>Browse Available Skills</h1>
-        <p>Current Total Skills: <?php echo $totalSkills; ?></p>
+        <p>Current Total Skills: <?php echo (int)$totalSkills; ?></p>
     </div>
 
-    <?php if($successMsg): ?><div class="msg success"><?php echo $successMsg; ?></div><?php endif; ?>
-    <?php if($errorMsg): ?><div class="msg error"><?php echo $errorMsg; ?></div><?php endif; ?>
+    <?php if($successMsg): ?><div class="msg success"><?php echo e($successMsg); ?></div><?php endif; ?>
+    <?php if($errorMsg): ?><div class="msg error"><?php echo e($errorMsg); ?></div><?php endif; ?>
 
     <div class="search-box">
         <form method="GET" style="display:contents;">
@@ -177,15 +198,16 @@ $totalSkills = mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) as total 
         <h3 style="color: #4a6cf7; margin-bottom: 10px;">Missing a skill? Request one!</h3>
         <p style="font-size: 14px; color: #666; margin-bottom: 15px;">Post your demand and mentors will see what the market needs!</p>
         <form method="POST" style="display: flex; flex-direction: column; gap: 5px;">
-            <input type="text" name="demand_skill" placeholder="Skill Name..." class="req-text" required>
-            <textarea name="demand_desc" placeholder="Details..." class="req-text" style="height: 60px;"></textarea>
+            <?php echo csrf_field(); ?>
+            <input type="text" name="demand_skill" placeholder="Skill Name..." class="req-text" maxlength="100" required>
+            <textarea name="demand_desc" placeholder="Details..." class="req-text" style="height: 60px;" maxlength="500"></textarea>
             <button type="submit" name="post_demand" class="btn" style="background: #28a745; width: 180px;">Post Demand</button>
         </form>
     </div>
     <?php endif; ?>
 
     <div class="skills-grid">
-        <?php while($row = mysqli_fetch_assoc($q)): ?>
+        <?php foreach($skills as $row): ?>
             <div class="skill-card">
                 <div class="skill-header">
                     <div class="skill-name"><?php echo htmlspecialchars($row['skill_name']); ?></div>
@@ -195,32 +217,35 @@ $totalSkills = mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) as total 
                 <div class="skill-desc"><?php echo htmlspecialchars($row['description'] ?: 'No description provided.'); ?></div>
                 
                 <div style="margin-top:15px;">
-                    <?php if($isLoggedIn && $userRole === 'learner'): 
-                        $sid = $row['id'];
-                        $check = mysqli_query($conn, "SELECT status FROM skill_requests WHERE learner_id = $userId AND mentor_skill_id = $sid LIMIT 1");
-                        $res = mysqli_fetch_assoc($check);
+                    <?php if($isLoggedIn && $userRole === 'learner'):
+                        $sid = (int)$row['id'];
+                        $res = isset($myStatus[$sid]) ? ['status' => $myStatus[$sid]] : null;
                         
                         if(!$res): ?>
                             <form method="POST">
+                                <?php echo csrf_field(); ?>
                                 <input type="hidden" name="skill_id" value="<?php echo $sid; ?>">
-                                <textarea class="req-text" name="description" placeholder="Short message..."></textarea>
+                                <textarea class="req-text" name="description" placeholder="Short message..." maxlength="300"></textarea>
                                 <button type="submit" name="request_to_learn" class="btn">Request to Learn</button>
                             </form>
                         <?php elseif($res['status'] == 'Pending'): ?>
                             <div style="text-align:center;">
                                 <span style="color:#f39c12; font-weight:bold; font-size:14px;">Status: Pending</span>
                                 <form method="POST">
+                                    <?php echo csrf_field(); ?>
                                     <input type="hidden" name="skill_id" value="<?php echo $sid; ?>">
                                     <button type="submit" name="cancel_request" class="btn btn-cancel" onclick="return confirm('Cancel?')">Cancel Request</button>
                                 </form>
                             </div>
+                        <?php elseif($res['status'] == 'Rejected'): ?>
+                            <button class="btn" style="background:#999;" disabled>Request Declined</button>
                         <?php else: ?>
                             <button class="btn" style="background:#28a745;" disabled>Already Enrolled</button>
                         <?php endif; ?>
                     <?php endif; ?>
                 </div>
             </div>
-        <?php endwhile; ?>
+        <?php endforeach; ?>
     </div>
 </div>
 </body>

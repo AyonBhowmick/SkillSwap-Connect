@@ -1,0 +1,29 @@
+# SkillSwap Connect - container image for Vercel Functions.
+# Vercel detects this file, builds it and routes all traffic to it (port 80).
+FROM php:8.4-apache
+
+# PHP "mongodb" extension
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libssl-dev unzip \
+ && pecl install mongodb \
+ && docker-php-ext-enable mongodb \
+ && rm -rf /var/lib/apt/lists/* /tmp/pear
+
+# Production php.ini, no version header
+RUN cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini" \
+ && echo "expose_php = Off" > "$PHP_INI_DIR/conf.d/zz-skillswap.ini"
+
+# Composer dependencies (mongodb/mongodb)
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+WORKDIR /var/www/html
+COPY composer.json composer.lock ./
+RUN composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader
+
+# App code
+COPY . .
+
+# Apache: hide server details and block files that must never be served
+COPY docker/apache-skillswap.conf /etc/apache2/conf-enabled/skillswap.conf
+RUN chown -R www-data:www-data /var/www/html
+
+EXPOSE 80

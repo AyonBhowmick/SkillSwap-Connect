@@ -1,33 +1,28 @@
 <?php
-session_start();
-include "db.php";
+require_once "auth.php";
 
-if (!isset($_SESSION['uid'])) {
-    header("Location: login.php");
-    exit;
-}
-
+$me = require_login('learner');
 $requestId = isset($_GET['id']) ? (int)$_GET['id'] : 0;
-$userId = (int)$_SESSION['uid'];
+$userId = (int)$me['_id'];
 
-// Query to get certificate details
-$sql = "SELECT 
-            sr.skill_name, 
-            sr.progress_percent,
-            u_learner.first_name AS l_first, u_learner.last_name AS l_last,
-            u_mentor.first_name AS m_first, u_mentor.last_name AS m_last
-        FROM skill_requests sr
-        JOIN users u_learner ON sr.learner_id = u_learner.id
-        JOIN mentor_skills ms ON sr.mentor_skill_id = ms.id
-        JOIN users u_mentor ON ms.mentor_id = u_mentor.id
-        WHERE sr.id = $requestId AND sr.learner_id = $userId AND sr.progress_percent >= 100";
+// Only my own accepted request at 100%, whose course and mentor still exist
+$req    = find_one('skill_requests', ['_id' => $requestId, 'learner_id' => $userId, 'status' => 'Accepted', 'progress_percent' => ['$gte' => 100]]);
+$skill  = ($req && $req['mentor_skill_id'] !== null) ? find_one('mentor_skills', ['_id' => (int)$req['mentor_skill_id']]) : null;
+$mentor = $skill ? find_one('users', ['_id' => (int)$skill['mentor_id']]) : null;
 
-$res = mysqli_query($conn, $sql);
-$data = mysqli_fetch_assoc($res);
-
-if (!$data) {
-    die("Certificate not available yet. Please complete 100% of the course.");
+if (!$mentor) {
+    http_response_code(404);
+    die("Certificate not available yet. Please complete 100% of the course. <a href='learner.php'>Back</a>");
 }
+
+$data = [
+    'skill_name' => $req['skill_name'],
+    'l_first'    => $me['first_name'],
+    'l_last'     => $me['last_name'],
+    'm_first'    => $mentor['first_name'],
+    'm_last'     => $mentor['last_name'],
+];
+?>
 ?>
 
 <!DOCTYPE html>
@@ -67,9 +62,9 @@ if (!$data) {
     <div class="logo">SkillSwap</div>
     <h2>CERTIFICATE OF COMPLETION</h2>
     <p>This is to certify that</p>
-    <div class="learner-name"><?php echo htmlspecialchars($data['l_first'] . " " . $data['l_last']); ?></div>
+    <div class="learner-name"><?php echo e($data['l_first'] . " " . $data['l_last']); ?></div>
     <p>has successfully completed the course</p>
-    <div class="course-name">"<?php echo htmlspecialchars($data['skill_name']); ?>"</div>
+    <div class="course-name">"<?php echo e($data['skill_name']); ?>"</div>
     <p>on this day of <strong><?php echo date('F d, Y'); ?></strong></p>
 
     
@@ -79,7 +74,7 @@ if (!$data) {
             <strong>SkillSwap Academy</strong><br><small>Official Platform</small>
         </div>
         <div class="sig-box">
-            <strong><?php echo htmlspecialchars($data['m_first'] . " " . $data['m_last']); ?></strong><br><small>Course Mentor</small>
+            <strong><?php echo e($data['m_first'] . " " . $data['m_last']); ?></strong><br><small>Course Mentor</small>
         </div>
     </div>
 </div>

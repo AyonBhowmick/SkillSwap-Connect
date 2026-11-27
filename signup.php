@@ -1,218 +1,159 @@
 <?php
-session_start();
-include "db.php";
+require_once "auth.php";
 
 $error = "";
+$activeForm = "learner";   // which tab to show after a failed submit
+
+/** Re-fill a text field after a failed submit. */
+function old($name) {
+    return e(is_string($_POST[$name] ?? null) ? $_POST[$name] : "");
+}
+
+/** Validation shared by both forms. Returns an error string or "". */
+function validate_common($first, $last, $gender, $email, $phone, $phoneRequired, $pass, $cpass) {
+    if (strlen($first) < 2 || strlen($first) > 50) return "First name must be 2-50 characters!";
+    if (strlen($last) < 2 || strlen($last) > 50)   return "Last name must be 2-50 characters!";
+    if (!in_array($gender, ['male', 'female', 'other'], true)) return "Please select a gender!";
+    if (!filter_var($email, FILTER_VALIDATE_EMAIL)) return "Invalid email address!";
+    if (strlen($email) > 150) return "Email is too long!";
+    if ($phoneRequired && $phone === "") return "Phone number is required!";
+    if ($phone !== "" && !preg_match('/^[0-9]{10,15}$/', $phone)) return "Phone must be 10-15 digits!";
+    if (strlen($pass) < 8) return "Password must be at least 8 characters!";
+    if ($pass !== $cpass)  return "Passwords do not match!";
+    return "";
+}
+
+/** True if the email is already registered. */
+function email_taken($email) {
+    return col('users')->countDocuments(['email' => $email], ['limit' => 1]) > 0;
+}
+
+/** Insert the user document (profile embedded), return the new id. */
+function insert_user($role, $first, $last, $email, $phone, $gender, $pass, $profileKey, $profile) {
+    $id = next_id('users');
+    col('users')->insertOne([
+        '_id'        => $id,
+        'role'       => $role,
+        'first_name' => $first,
+        'last_name'  => $last,
+        'email'      => $email,
+        'phone'      => ($phone === "") ? null : $phone,
+        'gender'     => $gender,
+        'password'   => password_hash($pass, PASSWORD_DEFAULT),
+        'is_active'  => 1,
+        'created_at' => now(),
+        $profileKey  => $profile,
+    ]);
+    return $id;
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_POST['signup_learner']) || isset($_POST['signup_mentor']))) {
+    verify_csrf();
+}
 
 /* ========= LEARNER SIGNUP ========= */
-if (isset($_POST['signup_learner'])) {
-    $first   = trim($_POST['learnerFirstName'] ?? "");
-    $last    = trim($_POST['learnerLastName'] ?? "");
-    $gender  = trim($_POST['learnerGender'] ?? "");
-    $email   = trim($_POST['learnerEmail'] ?? "");
-    $phone   = trim($_POST['learnerPhone'] ?? "");
-    $pass    = $_POST['learnerPassword'] ?? "";
-    $cpass   = $_POST['learnerConfirmPassword'] ?? "";
-    $want    = trim($_POST['learnerWantSkill'] ?? "");
-    $teach   = trim($_POST['learnerTeachSkill'] ?? "");
-    $time    = trim($_POST['learnerTime'] ?? "flexible");
-    $terms   = isset($_POST['learnerTerms']);
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['signup_learner'])) {
+    $first  = post_str('learnerFirstName');
+    $last   = post_str('learnerLastName');
+    $gender = post_str('learnerGender');
+    $email  = post_str('learnerEmail');
+    $phone  = post_str('learnerPhone');
+    $pass   = post_str('learnerPassword', false);
+    $cpass  = post_str('learnerConfirmPassword', false);
+    $want   = post_str('learnerWantSkill');
+    $teach  = post_str('learnerTeachSkill');
+    $time   = post_str('learnerTime') ?: "flexible";
+    $terms  = isset($_POST['learnerTerms']);
 
-    // BASIC VALIDATION - ALL FIELDS KEPT
     if ($first === "" || $last === "" || $gender === "" || $email === "" || $pass === "" || $cpass === "" || $want === "") {
         $error = "Please fill all required fields!";
-    } 
-    // First name validation
-    elseif (strlen($first) < 2 || strlen($first) > 50) {
-        $error = "First name must be 2-50 characters!";
-    }
-    // Last name validation
-    elseif (strlen($last) < 2 || strlen($last) > 50) {
-        $error = "Last name must be 2-50 characters!";
-    }
-    // Email validation
-    elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
-        $error = "Invalid email address!";
-    }
-    // Phone validation (optional)
-    elseif ($phone != "" && !preg_match('/^[0-9]{10,15}$/', $phone)) {
-        $error = "Phone must be 10-15 digits!";
-    }
-    // Password validation
-    elseif (strlen($pass) < 8) {
-        $error = "Password must be at least 8 characters!";
-    }
-    elseif ($pass !== $cpass) {
-        $error = "Passwords do not match!";
-    }
-    // Skill validation
-    elseif (strlen($want) < 2 || strlen($want) > 100) {
+    } elseif (($error = validate_common($first, $last, $gender, $email, $phone, false, $pass, $cpass)) !== "") {
+        // $error already set
+    } elseif (strlen($want) < 2 || strlen($want) > 100) {
         $error = "Skill must be 2-100 characters!";
-    }
-    // Optional teach skill validation
-    elseif ($teach != "" && (strlen($teach) < 2 || strlen($teach) > 100)) {
+    } elseif ($teach !== "" && (strlen($teach) < 2 || strlen($teach) > 100)) {
         $error = "Teach skill must be 2-100 characters!";
-    }
-    elseif (!$terms) {
+    } elseif (!in_array($time, ['flexible', 'weekends', 'evenings'], true)) {
+        $error = "Invalid preferred time!";
+    } elseif (!$terms) {
         $error = "You must agree to Terms & Conditions!";
-    } 
-    else {
-        // Escape all inputs
-        $firstS  = mysqli_real_escape_string($conn, $first);
-        $lastS   = mysqli_real_escape_string($conn, $last);
-        $genderS = mysqli_real_escape_string($conn, $gender);
-        $emailS  = mysqli_real_escape_string($conn, $email);
-        $phoneS  = mysqli_real_escape_string($conn, $phone);
-        $wantS   = mysqli_real_escape_string($conn, $want);
-        $teachS  = mysqli_real_escape_string($conn, $teach);
-        $timeS   = mysqli_real_escape_string($conn, $time);
-        $passS   = mysqli_real_escape_string($conn, $pass);
-
-        // Check email exists
-        $chk = mysqli_query($conn, "SELECT id FROM users WHERE email='$emailS' LIMIT 1");
-        if ($chk && mysqli_num_rows($chk) > 0) {
-            $error = "This email is already registered!";
-        } else {
-            // Insert user
-            $insU = mysqli_query($conn, "
-                INSERT INTO users (role, first_name, last_name, email, phone, gender, password)
-                VALUES ('learner','$firstS','$lastS','$emailS','$phoneS','$genderS','$passS')
-            ");
-
-            if (!$insU) {
-                $error = "Error: " . mysqli_error($conn);
-            } else {
-                $uid = mysqli_insert_id($conn);
-
-                // Insert learner profile
-                $insP = mysqli_query($conn, "
-                    INSERT INTO learner_profiles (user_id, want_skill, teach_skill, preferred_time)
-                    VALUES ($uid,'$wantS','$teachS','$timeS')
-                ");
-
-                if (!$insP) {
-                    $error = "Error: " . mysqli_error($conn);
-                } else {
-                    $_SESSION['uid']  = $uid;
-                    $_SESSION['role'] = 'learner';
-                    header("Location: learner.php");
-                    exit;
-                }
-            }
+    } elseif (email_taken($email)) {
+        $error = "This email is already registered!";
+    } else {
+        try {
+            $uid = insert_user('learner', $first, $last, $email, $phone, $gender, $pass, 'learner_profile', [
+                'want_skill'     => $want,
+                'teach_skill'    => ($teach === "") ? null : $teach,
+                'preferred_time' => $time,
+            ]);
+            login_user($uid, 'learner');
+            redirect("learner.php");
+        } catch (MongoDB\Driver\Exception\BulkWriteException $ex) {
+            $error = "This email is already registered!";   // unique index on email
         }
     }
 }
 
 /* ========= MENTOR SIGNUP ========= */
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['signup_mentor'])) {
+    $activeForm = "mentor";
 
-if (isset($_POST['signup_mentor'])) {
-    $first   = trim($_POST['mentorFirstName'] ?? "");
-    $last    = trim($_POST['mentorLastName'] ?? "");
-    $gender  = trim($_POST['mentorGender'] ?? "");
-    $email   = trim($_POST['mentorEmail'] ?? "");
-    $phone   = trim($_POST['mentorPhone'] ?? "");
-    $pass    = $_POST['mentorPassword'] ?? "";
-    $cpass   = $_POST['mentorConfirmPassword'] ?? ""; // FIXED LINE
-    $title   = trim($_POST['mentorTitle'] ?? "");
-    $exp     = trim($_POST['mentorExperience'] ?? "");
-    $bio     = trim($_POST['mentorBio'] ?? "");
-    $skill   = trim($_POST['mentorSkill'] ?? "");
-    $method  = trim($_POST['mentorMethod'] ?? "free");
-    $rate    = trim($_POST['mentorRate'] ?? "");
-    $terms   = isset($_POST['mentorTerms']);
+    $first  = post_str('mentorFirstName');
+    $last   = post_str('mentorLastName');
+    $gender = post_str('mentorGender');
+    $email  = post_str('mentorEmail');
+    $phone  = post_str('mentorPhone');
+    $pass   = post_str('mentorPassword', false);
+    $cpass  = post_str('mentorConfirmPassword', false);
+    $title  = post_str('mentorTitle');
+    $exp    = post_str('mentorExperience');
+    $bio    = post_str('mentorBio');
+    $skill  = post_str('mentorSkill');
+    $method = post_str('mentorMethod') ?: "free";
+    $rate   = post_str('mentorRate');
+    $terms  = isset($_POST['mentorTerms']);
 
-    // BASIC VALIDATION - ALL FIELDS KEPT
     if ($first === "" || $last === "" || $gender === "" || $email === "" || $phone === "" || $pass === "" || $cpass === "" || $skill === "") {
         $error = "Please fill all required fields!";
-    }
-    // First name validation
-    elseif (strlen($first) < 2 || strlen($first) > 50) {
-        $error = "First name must be 2-50 characters!";
-    }
-    // Last name validation
-    elseif (strlen($last) < 2 || strlen($last) > 50) {
-        $error = "Last name must be 2-50 characters!";
-    }
-    // Email validation
-    elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
-        $error = "Invalid email address!";
-    }
-    // Phone validation
-    elseif (!preg_match('/^[0-9]{10,15}$/', $phone)) {
-        $error = "Phone must be 10-15 digits!";
-    }
-    // Password validation
-    elseif (strlen($pass) < 8) {
-        $error = "Password must be at least 8 characters!";
-    }
-    elseif ($pass !== $cpass) {
-        $error = "Passwords do not match!";
-    }
-    // Title validation (optional)
-    elseif ($title != "" && (strlen($title) < 2 || strlen($title) > 100)) {
+    } elseif (($error = validate_common($first, $last, $gender, $email, $phone, true, $pass, $cpass)) !== "") {
+        // $error already set
+    } elseif ($title !== "" && (strlen($title) < 2 || strlen($title) > 100)) {
         $error = "Title must be 2-100 characters!";
-    }
-    // Bio validation (optional)
-    elseif (strlen($bio) > 500) {
+    } elseif (!in_array($exp, ['', '1-2', '3-5', '5+'], true)) {
+        $error = "Invalid experience value!";
+    } elseif (strlen($bio) > 500) {
         $error = "Bio must be less than 500 characters!";
-    }
-    // Skill validation
-    elseif (strlen($skill) < 2 || strlen($skill) > 100) {
+    } elseif (strlen($skill) < 2 || strlen($skill) > 100) {
         $error = "Skill must be 2-100 characters!";
-    }
-    // Rate validation
-    elseif (($method === "paid" || $method === "both") && ($rate === "" || $rate <= 0)) {
-        $error = "Hourly rate is required for Paid/Both method!";
-    }
-    elseif (!$terms) {
+    } elseif (!in_array($method, ['free', 'paid', 'both'], true)) {
+        $error = "Invalid teaching method!";
+    } elseif (($method === "paid" || $method === "both") && (!is_numeric($rate) || (float)$rate <= 0 || (float)$rate > 99999999)) {
+        $error = "A valid hourly rate is required for Paid/Both method!";
+    } elseif (!$terms) {
         $error = "You must agree to Terms & Conditions!";
-    } 
-    else {
-        // Escape all inputs
-        $firstS  = mysqli_real_escape_string($conn, $first);
-        $lastS   = mysqli_real_escape_string($conn, $last);
-        $genderS = mysqli_real_escape_string($conn, $gender);
-        $emailS  = mysqli_real_escape_string($conn, $email);
-        $phoneS  = mysqli_real_escape_string($conn, $phone);
-        $titleS  = mysqli_real_escape_string($conn, $title);
-        $expS    = mysqli_real_escape_string($conn, $exp);
-        $bioS    = mysqli_real_escape_string($conn, $bio);
-        $skillS  = mysqli_real_escape_string($conn, $skill);
-        $methodS = mysqli_real_escape_string($conn, $method);
-        $rateS   = mysqli_real_escape_string($conn, $rate);
-        $passS   = mysqli_real_escape_string($conn, $pass);
+    } elseif (email_taken($email)) {
+        $error = "This email is already registered!";
+    } else {
+        // Free mentors have no rate: store NULL, not '' (strict mode rejects '' in DECIMAL).
+        $rateVal  = ($method === "free") ? null : (string)round((float)$rate, 2);
+        $titleVal = ($title === "") ? null : $title;
+        $expVal   = ($exp === "") ? null : $exp;
+        $bioVal   = ($bio === "") ? null : $bio;
 
-        // Check email exists
-        $chk = mysqli_query($conn, "SELECT id FROM users WHERE email='$emailS' LIMIT 1");
-        if ($chk && mysqli_num_rows($chk) > 0) {
-            $error = "This email is already registered!";
-        } else {
-            // Insert user
-            $insU = mysqli_query($conn, "
-                INSERT INTO users (role, first_name, last_name, email, phone, gender, password)
-                VALUES ('mentor','$firstS','$lastS','$emailS','$phoneS','$genderS','$passS')
-            ");
-
-            if (!$insU) {
-                $error = "Error: " . mysqli_error($conn);
-            } else {
-                $uid = mysqli_insert_id($conn);
-
-                // Insert mentor profile
-                $insP = mysqli_query($conn, "
-                    INSERT INTO mentor_profiles (user_id, title, experience, bio, skill, method, rate)
-                    VALUES ($uid,'$titleS','$expS','$bioS','$skillS','$methodS','$rateS')
-                ");
-
-                if (!$insP) {
-                    $error = "Error: " . mysqli_error($conn);
-                } else {
-                    $_SESSION['uid']  = $uid;
-                    $_SESSION['role'] = 'mentor';
-                    header("Location: mentor.php");
-                    exit;
-                }
-            }
+        try {
+            $uid = insert_user('mentor', $first, $last, $email, $phone, $gender, $pass, 'mentor_profile', [
+                'title'      => $titleVal,
+                'experience' => $expVal,
+                'bio'        => $bioVal,
+                'skill'      => $skill,
+                'method'     => $method,
+                'rate'       => ($rateVal === null) ? null : (float)$rateVal,
+                'status'     => 'pending',
+            ]);
+            login_user($uid, 'mentor');
+            redirect("mentor.php");
+        } catch (MongoDB\Driver\Exception\BulkWriteException $ex) {
+            $error = "This email is already registered!";   // unique index on email
         }
     }
 }
@@ -377,7 +318,7 @@ if (isset($_POST['signup_mentor'])) {
     </div>
     
     <?php if($error != ""): ?>
-        <div class="error"><?php echo htmlspecialchars($error); ?></div>
+        <div class="error"><?php echo e($error); ?></div>
     <?php endif; ?>
     
     <div class="role-buttons">
@@ -388,15 +329,16 @@ if (isset($_POST['signup_mentor'])) {
     <!-- LEARNER FORM -->
     <div class="form-section active" id="learnerForm">
         <form method="post" onsubmit="return validateLearner()">
+            <?php echo csrf_field(); ?>
             <div class="row">
                 <div class="group">
                     <label>First Name *</label>
-                    <input type="text" name="learnerFirstName" id="learnerFirstName" oninput="validateFirstName()">
+                    <input type="text" name="learnerFirstName" value="<?php echo old('learnerFirstName'); ?>" id="learnerFirstName" oninput="validateFirstName()">
                     <div class="hint"></div>
                 </div>
                 <div class="group">
                     <label>Last Name *</label>
-                    <input type="text" name="learnerLastName" id="learnerLastName" oninput="validateLastName()">
+                    <input type="text" name="learnerLastName" value="<?php echo old('learnerLastName'); ?>" id="learnerLastName" oninput="validateLastName()">
                     <div class="hint"></div>
                 </div>
             </div>
@@ -411,12 +353,12 @@ if (isset($_POST['signup_mentor'])) {
             <div class="row">
                 <div class="group">
                     <label>Email *</label>
-                    <input type="email" name="learnerEmail" id="learnerEmail" oninput="validateEmail()">
+                    <input type="email" name="learnerEmail" value="<?php echo old('learnerEmail'); ?>" id="learnerEmail" oninput="validateEmail()">
                 </div>
                 <div class="group">
                     <label>Phone</label>
-                    <input type="tel" name="learnerPhone" id="learnerPhone" oninput="validatePhone()">
-                    <div class="hint"></div>
+                    <input type="tel" name="learnerPhone" value="<?php echo old('learnerPhone'); ?>" id="learnerPhone" oninput="validatePhone()">
+                    <div class="hint">Optional, but needed to reset your password</div>
                 </div>
             </div>
             
@@ -433,11 +375,11 @@ if (isset($_POST['signup_mentor'])) {
             </div>
             
             <label>Skills I Want to Learn *</label>
-            <input type="text" name="learnerWantSkill" id="learnerWantSkill" oninput="validateWantSkill()">
+            <input type="text" name="learnerWantSkill" value="<?php echo old('learnerWantSkill'); ?>" id="learnerWantSkill" oninput="validateWantSkill()">
             <!-- <div class="hint">2-100 characters</div> -->
             
             <label>Skills I Can Teach</label>
-            <input type="text" name="learnerTeachSkill" id="learnerTeachSkill" oninput="validateTeachSkill()">
+            <input type="text" name="learnerTeachSkill" value="<?php echo old('learnerTeachSkill'); ?>" id="learnerTeachSkill" oninput="validateTeachSkill()">
             <!-- <div class="hint">Optional: 2-100 characters</div> -->
             
             <label>Preferred Learning Time:</label>
@@ -462,15 +404,16 @@ if (isset($_POST['signup_mentor'])) {
     <!-- MENTOR FORM -->
     <div class="form-section" id="mentorForm">
         <form method="post" onsubmit="return validateMentor()">
+            <?php echo csrf_field(); ?>
             <div class="row">
                 <div class="group">
                     <label>First Name *</label>
-                    <input type="text" name="mentorFirstName" id="mentorFirstName" oninput="validateMentorFirstName()">
+                    <input type="text" name="mentorFirstName" value="<?php echo old('mentorFirstName'); ?>" id="mentorFirstName" oninput="validateMentorFirstName()">
                     <!-- <div class="hint"></div> -->
                 </div>
                 <div class="group">
                     <label>Last Name *</label>
-                    <input type="text" name="mentorLastName" id="mentorLastName" oninput="validateMentorLastName()">
+                    <input type="text" name="mentorLastName" value="<?php echo old('mentorLastName'); ?>" id="mentorLastName" oninput="validateMentorLastName()">
                     <!-- <div class="hint"></div> -->
                 </div>
             </div>
@@ -485,11 +428,11 @@ if (isset($_POST['signup_mentor'])) {
             <div class="row">
                 <div class="group">
                     <label>Email *</label>
-                    <input type="email" name="mentorEmail" id="mentorEmail" oninput="validateMentorEmail()">
+                    <input type="email" name="mentorEmail" value="<?php echo old('mentorEmail'); ?>" id="mentorEmail" oninput="validateMentorEmail()">
                 </div>
                 <div class="group">
                     <label>Phone *</label>
-                    <input type="tel" name="mentorPhone" id="mentorPhone" oninput="validateMentorPhone()">
+                    <input type="tel" name="mentorPhone" value="<?php echo old('mentorPhone'); ?>" id="mentorPhone" oninput="validateMentorPhone()">
                     <!-- <div class="hint">10-15 digits</div> -->
                 </div>
             </div>
@@ -507,7 +450,7 @@ if (isset($_POST['signup_mentor'])) {
             </div>
             
             <label>Professional Title</label>
-            <input type="text" name="mentorTitle" id="mentorTitle" oninput="validateMentorTitle()">
+            <input type="text" name="mentorTitle" value="<?php echo old('mentorTitle'); ?>" id="mentorTitle" oninput="validateMentorTitle()">
             <!-- <div class="hint">Optional: 2-100 characters</div> -->
             
             <label>Experience (Years)</label>
@@ -519,11 +462,11 @@ if (isset($_POST['signup_mentor'])) {
             </select>
             
             <label>Short Bio</label>
-            <textarea name="mentorBio" rows="3" id="mentorBio" oninput="validateMentorBio()"></textarea>
+            <textarea name="mentorBio" rows="3" id="mentorBio" oninput="validateMentorBio()"><?php echo old('mentorBio'); ?></textarea>
             <div class="hint">Max 500 characters</div>
             
             <label>Skills I Can Teach *</label>
-            <input type="text" name="mentorSkill" id="mentorSkill" oninput="validateMentorSkill()">
+            <input type="text" name="mentorSkill" value="<?php echo old('mentorSkill'); ?>" id="mentorSkill" oninput="validateMentorSkill()">
             <div class="hint">2-100 characters</div>
             
             <label>Teaching Method:</label>
@@ -535,7 +478,7 @@ if (isset($_POST['signup_mentor'])) {
             
             <div id="rateGroup" style="display:none;">
                 <label>Hourly Rate ($) *</label>
-                <input type="number" name="mentorRate" id="mentorRate" min="0" step="0.01" oninput="validateMentorRate()">
+                <input type="number" name="mentorRate" value="<?php echo old('mentorRate'); ?>" id="mentorRate" min="0" step="0.01" oninput="validateMentorRate()">
                 <div class="hint">Required for Paid/Both methods</div>
             </div>
             
@@ -906,6 +849,12 @@ function validateMentor() {
     }
     return true;
 }
+
+// After a failed submit, reopen the form that was used.
+<?php if ($activeForm === 'mentor'): ?>
+showMentor();
+toggleRate();
+<?php endif; ?>
 </script>
 
 </body>

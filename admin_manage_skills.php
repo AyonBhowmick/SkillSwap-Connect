@@ -1,45 +1,41 @@
 <?php
-session_start();
-include "db.php";
+require_once "auth.php";
 
-// 1. Admin Security
-if (!isset($_SESSION['uid']) || ($_SESSION['role'] ?? '') !== 'admin') {
-    header("Location: login.php");
-    exit;
-}
+// 1. Admin only
+$me = require_login('admin');
 
-$successMsg = "";
-$errorMsg = "";
-
-// 2. Action: Delete Skill
-if (isset($_GET['delete_id'])) {
-    $delId = (int)$_GET['delete_id'];
-    $delQuery = "DELETE FROM mentor_skills WHERE id = $delId";
-    if (mysqli_query($conn, $delQuery)) {
-        $successMsg = "Skill deleted successfully!";
-    } else {
-        $errorMsg = "Error deleting skill.";
+// 2. Actions: approve / reject (hide) / delete  (POST + CSRF)
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
+    verify_csrf();
+    $id = (int)post_str('id');
+    switch (post_str('action')) {
+        case 'approve':
+            col('mentor_skills')->updateOne(['_id' => $id], ['$set' => ['is_approved' => 1]]);
+            flash('success', "Skill approved - now visible to learners.");
+            break;
+        case 'reject':
+            col('mentor_skills')->updateOne(['_id' => $id], ['$set' => ['is_approved' => 0]]);
+            flash('success', "Skill hidden from learners.");
+            break;
+        case 'delete':
+            delete_skill($id);
+            flash('success', "Skill deleted successfully!");
+            break;
     }
+    redirect("admin_manage_skills.php");
 }
+$successMsg = take_flash('success');
+$errorMsg   = "";
 
-// 3. Action: Approve/Reject
-if (isset($_GET['action'])) {
-    $id = (int)$_GET['id'];
-    if ($_GET['action'] == 'approve') {
-        mysqli_query($conn, "UPDATE mentor_skills SET is_approved=1 WHERE id=$id");
-        $successMsg = "Skill approved successfully!";
-    } elseif ($_GET['action'] == 'reject') {
-        mysqli_query($conn, "UPDATE mentor_skills SET is_approved=0 WHERE id=$id");
-        $successMsg = "Skill rejected!";
-    }
+// 3. Data Fetching (pending first)
+$allSkills = find_all('mentor_skills', [], ['sort' => ['is_approved' => 1, '_id' => -1]]);
+$mentors   = users_by_id(array_column($allSkills, 'mentor_id'));
+foreach ($allSkills as &$row) {
+    $row['first_name'] = $mentors[(int)$row['mentor_id']]['first_name'] ?? 'Deleted';
+    $row['last_name']  = $mentors[(int)$row['mentor_id']]['last_name'] ?? 'user';
 }
-
-// 4. Data Fetching (ms.level error handle korar jonno query)
-$sql = "SELECT ms.*, u.first_name, u.last_name 
-        FROM mentor_skills ms 
-        INNER JOIN users u ON ms.mentor_id = u.id 
-        ORDER BY ms.id DESC";
-$allSkills = mysqli_query($conn, $sql);
+unset($row);
+?>
 ?>
 
 <!DOCTYPE html>
@@ -64,34 +60,18 @@ $allSkills = mysqli_query($conn, $sql);
 </head>
 <body>
 
-<div class="sidebar">
-    <h4>SkillSwap Admin</h4>
-    <a href="admin.php" class="<?php echo (basename($_SERVER['PHP_SELF']) == 'admin.php') ? 'active' : ''; ?>">
-        <i class="fas fa-chart-line"></i> Dashboard
-    </a>
-    <a href="admin_users.php" class="<?php echo (basename($_SERVER['PHP_SELF']) == 'admin_users.php') ? 'active' : ''; ?>">
-        <i class="fas fa-users"></i> Manage Users
-    </a>
-    <a href="admin_manage_skills.php" class="<?php echo (basename($_SERVER['PHP_SELF']) == 'admin_manage_skills.php') ? 'active' : ''; ?>">
-        <i class="fas fa-book-open"></i> Manage All Skills
-    </a>
-    <a href="admin_requests.php" class="<?php echo (basename($_SERVER['PHP_SELF']) == 'admin_requests.php') ? 'active' : ''; ?>">
-        <i class="fas fa-exchange-alt"></i> Skill Requests
-    </a>
-    <hr style="border-color: #334155;">
-    <a href="logout.php" class="text-danger mt-5"><i class="fas fa-sign-out-alt"></i> Logout</a>
-</div>
+<?php include "admin_sidebar.php"; ?>
 
 <div class="main-content">
     <div class="d-flex justify-content-between align-items-center mb-4">
         <h2 class="fw-bold">Skill Management</h2>
         <span class="badge bg-primary px-3 py-2">
-            Total: <?php echo ($allSkills) ? mysqli_num_rows($allSkills) : 0; ?>
+            Total: <?php echo count($allSkills); ?>
         </span>
     </div>
 
-    <?php if($successMsg): ?> <div class="alert alert-success border-0 shadow-sm"><?php echo $successMsg; ?></div> <?php endif; ?>
-    <?php if($errorMsg): ?> <div class="alert alert-danger border-0 shadow-sm"><?php echo $errorMsg; ?></div> <?php endif; ?>
+    <?php if($successMsg): ?> <div class="alert alert-success border-0 shadow-sm"><?php echo e($successMsg); ?></div> <?php endif; ?>
+    <?php if($errorMsg): ?> <div class="alert alert-danger border-0 shadow-sm"><?php echo e($errorMsg); ?></div> <?php endif; ?>
 
     <div class="card skill-card p-4">
         <div class="table-responsive">
@@ -105,32 +85,34 @@ $allSkills = mysqli_query($conn, $sql);
                     </tr>
                 </thead>
                 <tbody>
-                    <?php if($allSkills): ?>
-                        <?php while($row = mysqli_fetch_assoc($allSkills)): ?>
+                    <?php if(count($allSkills) > 0): ?>
+                        <?php foreach($allSkills as $row): ?>
                         <tr>
                             <td>
                                 <strong><?php echo htmlspecialchars($row['skill_name']); ?></strong><br>
-                                <small class="text-muted">Level: <?php echo htmlspecialchars($row['level'] ?? 'N/A'); ?></small>
+                                <small class="text-muted">Level: <?php echo e($row['skill_level'] ?: 'N/A'); ?></small>
                             </td>
                             <td><?php echo htmlspecialchars($row['first_name'] . " " . $row['last_name']); ?></td>
                             <td>
-                                <?php if(isset($row['is_approved']) && $row['is_approved']): ?>
+                                <?php if((int)$row['is_approved'] === 1): ?>
                                     <span class="badge bg-success text-white">Verified</span>
                                 <?php else: ?>
-                                    <span class="badge bg-warning text-dark">Pending</span>
+                                    <span class="badge bg-warning text-dark">Pending / Hidden</span>
                                 <?php endif; ?>
                             </td>
                             <td class="text-end">
-                                <div class="btn-group">
-                                    <a href="?action=approve&id=<?php echo $row['id']; ?>" class="btn btn-sm btn-outline-success" title="Approve"><i class="fas fa-check"></i></a>
-                                    <a href="?action=reject&id=<?php echo $row['id']; ?>" class="btn btn-sm btn-outline-warning" title="Reject"><i class="fas fa-times"></i></a>
-                                    <a href="?delete_id=<?php echo $row['id']; ?>" class="btn btn-sm btn-outline-danger" onclick="return confirm('Delete this skill?')" title="Delete"><i class="fas fa-trash"></i></a>
-                                </div>
+                                <form method="POST" class="btn-group">
+                                    <?php echo csrf_field(); ?>
+                                    <input type="hidden" name="id" value="<?php echo (int)$row['id']; ?>">
+                                    <button type="submit" name="action" value="approve" class="btn btn-sm btn-outline-success" title="Approve"><i class="fas fa-check"></i></button>
+                                    <button type="submit" name="action" value="reject" class="btn btn-sm btn-outline-warning" title="Reject / hide"><i class="fas fa-times"></i></button>
+                                    <button type="submit" name="action" value="delete" class="btn btn-sm btn-outline-danger" title="Delete" onclick="return confirm('Delete this skill?')"><i class="fas fa-trash"></i></button>
+                                </form>
                             </td>
                         </tr>
-                        <?php endwhile; ?>
+                        <?php endforeach; ?>
                     <?php else: ?>
-                        <tr><td colspan="4" class="text-center">No skills found. Run the SQL query to fix table columns.</td></tr>
+                        <tr><td colspan="4" class="text-center">No skills found.</td></tr>
                     <?php endif; ?>
                 </tbody>
             </table>

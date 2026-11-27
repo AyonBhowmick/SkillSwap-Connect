@@ -1,56 +1,40 @@
 <?php
-session_start();
-include "db.php";
+require_once "auth.php";
 
 $successMsg = "";
 $errorMsg = "";
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    verify_csrf();
 
-    $email = trim($_POST['email'] ?? '');
-    $newPass = trim($_POST['new_password'] ?? '');
-    $confirmPass = trim($_POST['confirm_password'] ?? '');
+    $email       = post_str('email');
+    $phone       = post_str('phone');
+    $newPass     = post_str('new_password', false);
+    $confirmPass = post_str('confirm_password', false);
 
-    if ($email === '' || $newPass === '' || $confirmPass === '') {
+    if ($email === '' || $phone === '' || $newPass === '' || $confirmPass === '') {
         $errorMsg = "All fields are required.";
     } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
         $errorMsg = "Invalid email format.";
-    } elseif (strlen($newPass) < 6) {
-        $errorMsg = "Password must be at least 6 characters.";
+    } elseif (strlen($newPass) < 8) {
+        $errorMsg = "Password must be at least 8 characters.";
     } elseif ($newPass !== $confirmPass) {
         $errorMsg = "Passwords do not match.";
     } else {
-        $emailSafe = mysqli_real_escape_string($conn, $email);
+        // Identity check: email AND the phone number saved at signup must match.
+        // (Without e-mail sending this is the safest check available on a local setup.)
+        $user = find_one('users', ['email' => $email, 'is_active' => 1]);
 
-        $check = mysqli_query($conn, "
-            SELECT id FROM users 
-            WHERE email='$emailSafe' AND is_active=1 
-            LIMIT 1
-        ");
-
-        if ($check && mysqli_num_rows($check) === 1) {
-            $user = mysqli_fetch_assoc($check);
-            $uid = (int)$user['id'];
-
-            // BASIC password update (same style as your project)
-            $passSafe = mysqli_real_escape_string($conn, $newPass);
-
-            $up = mysqli_query($conn, "
-                UPDATE users 
-                SET password='$passSafe' 
-                WHERE id=$uid
-            ");
-
-            if ($up) {
-                $successMsg = "Password updated successfully. You can now login.";
-            } else {
-                $errorMsg = "Password update failed. Try again.";
-            }
+        if ($user && !empty($user['phone']) && hash_equals((string)$user['phone'], $phone)) {
+            col('users')->updateOne(['_id' => $user['_id']], ['$set' => ['password' => password_hash($newPass, PASSWORD_DEFAULT)]]);
+            $successMsg = "Password updated successfully. You can now login.";
         } else {
-            $errorMsg = "Email not found or account inactive.";
+            // Same message for every failure so emails cannot be probed.
+            $errorMsg = "Email and phone number do not match an active account. If you did not save a phone number, contact the admin.";
         }
     }
 }
+?>
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -75,6 +59,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         margin:8px 0;
         border:1px solid #ccc;
         border-radius:4px;
+        box-sizing:border-box;
     }
     input:focus{outline:none;border-color:#4a6cf7;}
     button{
@@ -108,17 +93,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <h2>Forgot Password</h2>
 
     <?php if($successMsg): ?>
-        <div class="msg success"><?php echo htmlspecialchars($successMsg); ?></div>
+        <div class="msg success"><?php echo e($successMsg); ?></div>
     <?php endif; ?>
 
     <?php if($errorMsg): ?>
-        <div class="msg error"><?php echo htmlspecialchars($errorMsg); ?></div>
+        <div class="msg error"><?php echo e($errorMsg); ?></div>
     <?php endif; ?>
 
     <form method="POST">
+        <?php echo csrf_field(); ?>
         <input type="email" name="email" placeholder="Registered Email" required>
-        <input type="password" name="new_password" placeholder="New Password" required>
-        <input type="password" name="confirm_password" placeholder="Confirm Password" required>
+        <input type="tel" name="phone" placeholder="Registered Phone Number" required>
+        <input type="password" name="new_password" placeholder="New Password (min 8 characters)" minlength="8" required>
+        <input type="password" name="confirm_password" placeholder="Confirm Password" minlength="8" required>
         <button type="submit">Reset Password</button>
     </form>
 

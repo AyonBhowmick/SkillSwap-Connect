@@ -1,43 +1,35 @@
 <?php
-session_start();
-include "db.php";
+require_once "auth.php";
 
-// 1. Admin Security Check
-if (!isset($_SESSION['uid']) || ($_SESSION['role'] ?? '') !== 'admin') {
-    header("Location: login.php");
-    exit;
-}
+// 1. Admin only
+$me = require_login('admin');
 
-$uid = (int)$_SESSION['uid'];
-
-// 2. Handle Actions (Delete, Status Change, Role Change)
-$msg = "";
-if (isset($_GET['action'])) {
-    $id = (int)$_GET['id'];
-    $action = $_GET['action'];
-    
-    if ($action == 'approve') {
-        // Jodi table-e is_active thake tobe thik ache, nahole 'status' column use hobe
-        mysqli_query($conn, "UPDATE users SET is_active=1 WHERE id=$id");
-        $msg = "User approved successfully!";
-    } elseif ($action == 'deactivate') {
-        mysqli_query($conn, "UPDATE users SET is_active=0 WHERE id=$id");
-        $msg = "User deactivated!";
-    } elseif ($action == 'delete') {
-        mysqli_query($conn, "DELETE FROM users WHERE id=$id AND role!='admin'");
-        $msg = "User deleted successfully!";
-    } elseif ($action == 'make_mentor') {
-        mysqli_query($conn, "UPDATE users SET role='mentor' WHERE id=$id");
-        $msg = "User promoted to Mentor!";
-    } elseif ($action == 'make_learner') {
-        mysqli_query($conn, "UPDATE users SET role='learner' WHERE id=$id");
-        $msg = "User role changed to Learner!";
+// 2. Handle Actions (POST + CSRF). Admin accounts can never be changed from here.
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
+    verify_csrf();
+    $id     = (int)post_str('id');
+    $action = post_str('action');
+    $updates = [
+        'approve'      => [['role' => ['$ne' => 'admin']], ['is_active' => 1],      "User activated!"],
+        'deactivate'   => [['role' => ['$ne' => 'admin']], ['is_active' => 0],      "User deactivated!"],
+        'make_mentor'  => [['role' => 'learner'],          ['role' => 'mentor'],   "User promoted to Mentor!"],
+        'make_learner' => [['role' => 'mentor'],           ['role' => 'learner'],  "User role changed to Learner!"],
+    ];
+    if (isset($updates[$action])) {
+        [$where, $set, $text] = $updates[$action];
+        $res = col('users')->updateOne(['_id' => $id] + $where, ['$set' => $set]);
+        flash('success', $res->getModifiedCount() > 0 ? $text : "No change made.");
+    } elseif ($action === 'delete') {
+        flash('success', delete_user($id) ? "User deleted successfully!" : "No change made.");
     }
+    redirect("admin_users.php");
 }
+$msg = take_flash('success');
 
 // 3. Fetch All Users
-$q = mysqli_query($conn, "SELECT * FROM users WHERE role != 'admin' ORDER BY id DESC");
-$users = mysqli_fetch_all($q, MYSQLI_ASSOC);
+$users = find_all('users', ['role' => ['$ne' => 'admin']],
+                  ['sort' => ['_id' => -1], 'projection' => ['role' => 1, 'first_name' => 1, 'last_name' => 1, 'email' => 1, 'is_active' => 1]]);
+?>
 ?>
 
 <!DOCTYPE html>
@@ -67,33 +59,7 @@ $users = mysqli_fetch_all($q, MYSQLI_ASSOC);
 </head>
 <body>
 
-<div class="sidebar">
-    <h4>SkillSwap Admin</h4>
-    <a href="admin.php"><i class="fas fa-chart-line"></i> Dashboard</a>
-    <a href="admin_users.php" class="active"><i class="fas fa-users"></i> Manage Users</a>
-    <a href="admin_manage_skills.php"><i class="fas fa-book-open"></i> Manage All Skills</a>
-    <a href="admin_requests.php"><i class="fas fa-exchange-alt"></i> Skill Requests</a>
-    <a href="admin_skills.php"><i class="fas fa-flag"></i> Skills Audit (Reports)</a>
-    <hr style="border-color: #334155;">
-    <a href="logout.php" class="text-danger"><i class="fas fa-sign-out-alt"></i> Logout</a>
-</div>
-<div class="sidebar">
-    <h4 class="text-primary mb-4">SkillSwap Admin</h4>
-    <a href="admin.php" class="<?php echo (basename($_SERVER['PHP_SELF']) == 'admin.php') ? 'active' : ''; ?>">
-        <i class="fas fa-chart-line"></i> Dashboard
-    </a>
-    <a href="admin_users.php" class="<?php echo (basename($_SERVER['PHP_SELF']) == 'admin_users.php') ? 'active' : ''; ?>">
-        <i class="fas fa-users"></i> Manage Users
-    </a>
-    <a href="admin_manage_skills.php" class="<?php echo (basename($_SERVER['PHP_SELF']) == 'admin_manage_skills.php') ? 'active' : ''; ?>">
-        <i class="fas fa-book-open"></i> Manage All Skills
-    </a>
-    <a href="admin_requests.php" class="<?php echo (basename($_SERVER['PHP_SELF']) == 'admin_requests.php') ? 'active' : ''; ?>">
-        <i class="fas fa-exchange-alt"></i> Skill Requests
-    </a>
-    <hr style="border-color: #334155;">
-    <a href="logout.php" class="text-danger mt-5"><i class="fas fa-sign-out-alt"></i> Logout</a>
-</div>
+<?php include "admin_sidebar.php"; ?>
 <div class="main-content">
     <div class="d-flex justify-content-between align-items-center mb-4">
         <div>
@@ -107,7 +73,7 @@ $users = mysqli_fetch_all($q, MYSQLI_ASSOC);
 
     <?php if($msg): ?>
         <div class="alert alert-success alert-dismissible fade show border-0 shadow-sm mb-4">
-            <i class="fas fa-check-circle me-2"></i> <?php echo $msg; ?>
+            <i class="fas fa-check-circle me-2"></i> <?php echo e($msg); ?>
             <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
         </div>
     <?php endif; ?>
@@ -129,39 +95,40 @@ $users = mysqli_fetch_all($q, MYSQLI_ASSOC);
                     <tr>
                         <td>
                             <div class="fw-bold"><?php echo htmlspecialchars($user['first_name'] . ' ' . $user['last_name']); ?></div>
-                            <small class="text-muted">ID: #<?php echo $user['id']; ?></small>
+                            <small class="text-muted">ID: #<?php echo (int)$user['id']; ?></small>
                         </td>
                         <td><?php echo htmlspecialchars($user['email']); ?></td>
                         <td>
                             <span class="badge bg-light text-dark border">
-                                <?php echo strtoupper($user['role']); ?>
+                                <?php echo e(strtoupper($user['role'])); ?>
                             </span>
                         </td>
                         <td>
-                            <?php if(isset($user['is_active']) && $user['is_active']): ?>
+                            <?php if((int)$user['is_active'] === 1): ?>
                                 <span class="status-badge bg-success text-white">Active</span>
                             <?php else: ?>
                                 <span class="status-badge bg-warning text-dark">Inactive</span>
                             <?php endif; ?>
                         </td>
                         <td class="text-end">
-                            <?php if(isset($user['is_active']) && $user['is_active']): ?>
-                                <a href="?action=deactivate&id=<?php echo $user['id']; ?>" class="btn-action btn btn-outline-warning">Deactivate</a>
-                            <?php else: ?>
-                                <a href="?action=approve&id=<?php echo $user['id']; ?>" class="btn-action btn btn-outline-success">Activate</a>
-                            <?php endif; ?>
-
-                            <?php if($user['role'] === 'learner'): ?>
-                                <a href="?action=make_mentor&id=<?php echo $user['id']; ?>" class="btn-action btn btn-outline-primary">Make Mentor</a>
-                            <?php else: ?>
-                                <a href="?action=make_learner&id=<?php echo $user['id']; ?>" class="btn-action btn btn-outline-secondary">Make Learner</a>
-                            <?php endif; ?>
-
-                            <a href="?action=delete&id=<?php echo $user['id']; ?>" 
-                               class="btn-action btn btn-outline-danger" 
-                               onclick="return confirm('Permanently delete this user?')">
-                               <i class="fas fa-trash"></i>
-                            </a>
+                            <?php
+                                $uidRow = (int)$user['id'];
+                                $actions = [];
+                                $actions[] = ((int)$user['is_active'] === 1)
+                                    ? ['deactivate', 'btn-outline-warning', 'Deactivate', '']
+                                    : ['approve', 'btn-outline-success', 'Activate', ''];
+                                $actions[] = ($user['role'] === 'learner')
+                                    ? ['make_mentor', 'btn-outline-primary', 'Make Mentor', '']
+                                    : ['make_learner', 'btn-outline-secondary', 'Make Learner', ''];
+                                $actions[] = ['delete', 'btn-outline-danger', '<i class="fas fa-trash"></i>', "Permanently delete this user?"];
+                            ?>
+                            <?php foreach ($actions as [$act, $cls, $label, $confirm]): ?>
+                                <form method="POST" class="d-inline" <?php if ($confirm) echo 'onsubmit="return confirm(\'' . $confirm . '\')"'; ?>>
+                                    <?php echo csrf_field(); ?>
+                                    <input type="hidden" name="id" value="<?php echo $uidRow; ?>">
+                                    <button type="submit" name="action" value="<?php echo $act; ?>" class="btn-action btn <?php echo $cls; ?>"><?php echo $label; ?></button>
+                                </form>
+                            <?php endforeach; ?>
                         </td>
                     </tr>
                     <?php endforeach; ?>

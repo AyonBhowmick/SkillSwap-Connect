@@ -1,34 +1,28 @@
 <?php
-session_start();
-include "db.php";
+require_once "auth.php";
 
-// 1. Super Admin Security Check
-if (!isset($_SESSION['uid']) || ($_SESSION['role'] ?? '') !== 'admin') {
-    header("Location: login.php");
-    exit;
+// 1. Admin only
+$me = require_login('admin');
+
+// 2. Feature: Post Global Announcement (empty text clears it)
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['post_notice'])) {
+    verify_csrf();
+    $notice = substr(post_str('announcement'), 0, 2000);
+    col('settings')->updateOne(['_id' => 'global_notice'], ['$set' => ['value' => $notice]], ['upsert' => true]);
+    flash('success', $notice === '' ? "Notice cleared." : "Notice updated for all users!");
+    redirect("admin.php");
 }
+$successMsg    = take_flash('success');
+$currentNotice = global_notice();
 
-$successMsg = "";
-
-// 2. Feature: Post Global Announcement
-if (isset($_POST['post_notice'])) {
-    $notice = mysqli_real_escape_string($conn, $_POST['announcement']);
-    // Check if settings table exists and update
-    $check = mysqli_query($conn, "SELECT * FROM settings WHERE name='global_notice'");
-    if (mysqli_num_rows($check) > 0) {
-        mysqli_query($conn, "UPDATE settings SET value='$notice' WHERE name='global_notice'");
-    } else {
-        mysqli_query($conn, "INSERT INTO settings (name, value) VALUES ('global_notice', '$notice')");
-    }
-    $successMsg = "Notice updated for all users!";
-}
-
-// 3. Stats Calculation (Fixed variable names to match HTML)
-$totalUsers = mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) as count FROM users"))['count'];
-$totalMentors = mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) as count FROM users WHERE role='mentor'"))['count'];
-$totalSkills = mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) as count FROM mentor_skills"))['count'];
-$totalRequests = mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) as count FROM skill_requests"))['count'];
-$pendingRequests = mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) as count FROM skill_requests WHERE status='Pending'"))['count'];
+// 3. Stats
+$totalUsers      = col('users')->countDocuments();
+$totalMentors    = col('users')->countDocuments(['role' => 'mentor']);
+$totalSkills     = col('mentor_skills')->countDocuments(['is_approved' => 1]);
+$pendingSkills   = col('mentor_skills')->countDocuments(['is_approved' => 0]);
+$totalRequests   = col('skill_requests')->countDocuments();
+$pendingRequests = col('skill_requests')->countDocuments(['status' => 'Pending']);
+?>
 ?>
 
 <!DOCTYPE html>
@@ -62,23 +56,7 @@ $pendingRequests = mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) as co
 </head>
 <body>
 
-<div class="sidebar">
-    <h4>SkillSwap Admin</h4>
-    <a href="admin.php" class="<?php echo (basename($_SERVER['PHP_SELF']) == 'admin.php') ? 'active' : ''; ?>">
-        <i class="fas fa-chart-line"></i> Dashboard
-    </a>
-    <a href="admin_users.php" class="<?php echo (basename($_SERVER['PHP_SELF']) == 'admin_users.php') ? 'active' : ''; ?>">
-        <i class="fas fa-users"></i> Manage Users
-    </a>
-    <a href="admin_manage_skills.php" class="<?php echo (basename($_SERVER['PHP_SELF']) == 'admin_manage_skills.php') ? 'active' : ''; ?>">
-        <i class="fas fa-book-open"></i> Manage All Skills
-    </a>
-    <a href="admin_requests.php" class="<?php echo (basename($_SERVER['PHP_SELF']) == 'admin_requests.php') ? 'active' : ''; ?>">
-        <i class="fas fa-exchange-alt"></i> Skill Requests
-    </a>
-    <hr style="border-color: #334155;">
-    <a href="logout.php" class="text-danger"><i class="fas fa-sign-out-alt"></i> Logout</a>
-</div>
+<?php include "admin_sidebar.php"; ?>
 
 <div class="main-content">
     <div class="d-flex justify-content-between align-items-center mb-4">
@@ -105,7 +83,7 @@ $pendingRequests = mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) as co
             <div class="card stat-card p-3">
                 <small class="text-muted text-uppercase fw-bold">Live Skills</small>
                 <h2 class="fw-bold text-primary"><?php echo $totalSkills; ?></h2>
-                <div class="text-muted small">Active on platform</div>
+                <div class="text-muted small">Approved &middot; <?php echo (int)$pendingSkills; ?> awaiting approval</div>
             </div>
         </div>
         <div class="col-md-3">
@@ -130,11 +108,12 @@ $pendingRequests = mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) as co
                 <h5 class="fw-bold mb-3"><i class="fas fa-bullhorn text-accent"></i> Push Global Announcement</h5>
                 <?php if($successMsg): ?> 
                     <div class="alert alert-success py-2 border-0 shadow-sm mb-3">
-                        <i class="fas fa-check-circle me-2"></i> <?php echo $successMsg; ?>
+                        <i class="fas fa-check-circle me-2"></i> <?php echo e($successMsg); ?>
                     </div> 
                 <?php endif; ?>
                 <form method="POST">
-                    <textarea name="announcement" class="form-control mb-3 border-0 bg-light" rows="4" placeholder="Update notice..." required></textarea>
+                    <?php echo csrf_field(); ?>
+                    <textarea name="announcement" class="form-control mb-3 border-0 bg-light" rows="4" maxlength="2000" placeholder="Update notice... (leave empty and submit to clear it)"><?php echo e($currentNotice); ?></textarea>
                     <button type="submit" name="post_notice" class="btn btn-primary shadow-sm">
                         <i class="fas fa-paper-plane me-2"></i> Update Notice Board
                     </button>

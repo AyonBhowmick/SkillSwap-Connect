@@ -1,11 +1,9 @@
-<?php
-// index.php
-?>
-
 <!DOCTYPE html>
-<html>
+<html lang="en">
 
 <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>SkillSwap - Learn Skills Through Exchange</title>
 
     <style>
@@ -291,17 +289,7 @@
     <a href="browser.php">Browse Skills</a>
 
 
-        <!-- NEW Sign Up Button -->
         <a href="signup.php" class="signup-btn">Sign Up</a>
-        <!-- <div class="demo-dropdown">
-            <button class="demo-btn">View Dashboards →</button>
-            <div class="demo-dropdown-content">
-                <a href="/PHP/learner.php">Learner Dashboard</a>
-                <a href="/PHP/mentor.php"> Mentor Dashboard</a>
-
-                <a href="/HTML/admin_dashboard.html">Admin Dashboard</a> -->
-            <!-- </div>  -->
-        </div>
     </div>
 </div>
 
@@ -381,10 +369,10 @@
         <div class="section" id="demo">
             <h2>See Our Platform in Action.</h2>
             <div class="demo-links">
-                <a href="/PHP/learner.php" class="demo-link">
+                <a href="learner.php" class="demo-link">
                     <h3>Learner Dashboard.</h3>
                 </a>
-                <a href="/HTML/mentor_dashboard.html" class="demo-link">
+                <a href="mentor.php" class="demo-link">
                     <h3>Mentor Dashboard.</h3>
                 </a>
             </div>
@@ -395,12 +383,6 @@
     <div class="footer">
         <p>© 2026 SkillSwap. Learn. Teach. Grow.</p>
     </div>
-
-    <script>
-        function showLoginMessage() {
-            alert('Login functionality would connect to backend. For demo, use Quick Access buttons below.');
-        }
-    </script>
 
 </body>
 

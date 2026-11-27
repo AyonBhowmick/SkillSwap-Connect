@@ -1,61 +1,41 @@
 <?php
-session_start();
-include "db.php";
+require_once "auth.php";
 
 $error = "";
 
 // if already logged in
-if (isset($_SESSION['uid']) && isset($_SESSION['role'])) {
-    if ($_SESSION['role'] === 'admin')  { header("Location: admin.php"); exit; }
-    if ($_SESSION['role'] === 'mentor') { header("Location: mentor.php"); exit; }
-    if ($_SESSION['role'] === 'learner'){ header("Location: learner.php"); exit; }
+if (!empty($_SESSION['uid']) && !empty($_SESSION['role'])) {
+    redirect(dashboard_for($_SESSION['role']));
 }
 
-if (isset($_POST['login'])) {
-    $email = trim($_POST['email'] ?? "");
-    $pass  = trim($_POST['password'] ?? "");
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['login'])) {
+    verify_csrf();
 
-    // BASIC VALIDATION
+    $email = post_str('email');
+    $pass  = post_str('password', false);   // never trim passwords
+
     if ($email === "" || $pass === "") {
         $error = "Enter email and password!";
-    } 
-    // Email format validation
-    elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+    } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
         $error = "Invalid email format!";
-    }
-    // Password length validation
-    elseif (strlen($pass) < 6) {
-        $error = "Password must be at least 6 characters!";
-    }
-    else {
-        $e = mysqli_real_escape_string($conn, $email);
-        $p = mysqli_real_escape_string($conn, $pass);
+    } else {
+        // Cast to string: blocks operator injection like email[$ne]=x
+        $user = find_one('users', ['email' => (string)$email]);
 
-        // plain password match
-        $q = mysqli_query($conn, "SELECT * FROM users WHERE email='$e' AND password='$p' AND is_active=1 LIMIT 1");
-
-        if (!$q) {
-            $error = "Database error!";
+        if (!$user || !password_verify($pass, (string)$user['password'])) {
+            $error = "Invalid email or password!";
+        } elseif ((int)$user['is_active'] !== 1) {
+            $error = "Your account is deactivated. Please contact the admin.";
         } else {
-            $user = mysqli_fetch_assoc($q);
-
-            if (!$user) {
-                $error = "Invalid email or password!";
-            } else {
-                $_SESSION['uid']  = $user['id'];
-                $_SESSION['role'] = $user['role'];
-
-                if ($user['role'] === 'admin') {
-                    header("Location: admin.php"); exit;
-                      } elseif ($user['role'] === 'mentor') {
-    header("Location: mentor.php"); exit;
-} else {
-    header("Location: learner.php"); exit;
-}
+            if (password_needs_rehash($user['password'], PASSWORD_DEFAULT)) {
+                col('users')->updateOne(['_id' => $user['_id']], ['$set' => ['password' => password_hash($pass, PASSWORD_DEFAULT)]]);
             }
+            login_user($user['_id'], $user['role']);
+            redirect(dashboard_for($user['role']));
         }
     }
 }
+?>
 ?>
 <!DOCTYPE html>
 <html>
@@ -163,13 +143,14 @@ if (isset($_POST['login'])) {
     <?php } ?>
 
     <form method="post" id="loginForm" onsubmit="return validateForm()">
+        <?php echo csrf_field(); ?>
         <label>Email</label>
-        <input type="email" name="email" id="email" oninput="validateEmail()" required>
+        <input type="email" name="email" id="email" oninput="validateEmail()" value="<?php echo e(post_str('email')); ?>" required>
         <div class="hint" id="emailHint">Enter valid email</div>
 
         <label>Password</label>
         <input type="password" name="password" id="password" oninput="validatePassword()" required>
-        <div class="hint" id="passwordHint">Min 6 characters</div>
+        <div class="hint" id="passwordHint">Enter your password</div>
 
         <button class="btn" type="submit" name="login" id="loginBtn">Login</button>
         
@@ -228,12 +209,12 @@ function validatePassword() {
     
     if (password === '') {
         passwordField.classList.remove('valid', 'error');
-        hint.textContent = 'Min 6 characters';
+        hint.textContent = 'Enter your password';
         hint.style.color = '#666';
         return false;
     }
     
-    if (password.length >= 6) {
+    if (password.length >= 1) {
         passwordField.classList.remove('error');
         passwordField.classList.add('valid');
         hint.textContent = '✓ Password OK';
@@ -242,7 +223,7 @@ function validatePassword() {
     } else {
         passwordField.classList.remove('valid');
         passwordField.classList.add('error');
-        hint.textContent = '✗ Min 6 characters required';
+        hint.textContent = '✗ Password required';
         hint.style.color = 'red';
         return false;
     }

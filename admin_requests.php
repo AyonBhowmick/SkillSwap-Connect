@@ -1,70 +1,68 @@
 <?php
-session_start();
-include "db.php";
+require_once "auth.php";
 
-// 1. Admin Security Check
-if (!isset($_SESSION['uid']) || ($_SESSION['role'] ?? '') !== 'admin') {
-    header("Location: login.php");
-    exit;
-}
+// 1. Admin only
+$me = require_login('admin');
 
-$uid = (int)$_SESSION['uid'];
-$msg = "";
+// 2. Handle Actions (POST + CSRF)
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
+    verify_csrf();
+    $id     = (int)post_str('id');
+    $action = post_str('action');
 
-// 2. Handle Actions (Approve, Reject, Delete, Assign)
-if (isset($_GET['action'])) {
-    $id = (int)$_GET['id'];
-    $action = $_GET['action'];
-    
-    if ($action == 'approve') {
-        mysqli_query($conn, "UPDATE skill_requests SET status='Accepted' WHERE id=$id");
-        $msg = "Request approved!";
-    } elseif ($action == 'reject') {
-        mysqli_query($conn, "UPDATE skill_requests SET status='Rejected' WHERE id=$id");
-        $msg = "Request rejected!";
-    } elseif ($action == 'delete') {
-        mysqli_query($conn, "DELETE FROM skill_requests WHERE id=$id");
-        $msg = "Request deleted!";
-    } elseif ($action == 'assign') {
-        $mentor_id = (int)$_GET['mentor_id'];
-        mysqli_query($conn, "UPDATE skill_requests SET mentor_skill_id=$mentor_id WHERE id=$id");
-        $msg = "Mentor assigned successfully!";
+    if ($action === 'approve' || $action === 'reject') {
+        $status = ($action === 'approve') ? 'Accepted' : 'Rejected';
+        col('skill_requests')->updateOne(['_id' => $id, 'status' => 'Pending'], ['$set' => ['status' => $status]]);
+        flash('success', "Request " . strtolower($status) . "!");
+    } elseif ($action === 'delete') {
+        delete_request($id);
+        flash('success', "Request deleted!");
+    } elseif ($action === 'assign') {
+        // value is a mentor_skills id; it must belong to an active mentor
+        $skillId = (int)post_str('mentor_id');
+        if (find_one('mentor_skills', ['_id' => $skillId, 'mentor_id' => ['$in' => active_mentor_ids()]])) {
+            col('skill_requests')->updateOne(['_id' => $id], ['$set' => ['mentor_skill_id' => $skillId]]);
+            flash('success', "Mentor assigned successfully!");
+        } else {
+            flash('success', "Selected mentor course is not available.");
+        }
     }
+    redirect("admin_requests.php");
 }
+$msg = take_flash('success');
 
-// 3. Fetch Data for Requests
-$q = mysqli_query($conn, "
-    SELECT r.*, 
-           l.first_name as learner_first, l.last_name as learner_last,
-           m.first_name as mentor_first, m.last_name as mentor_last,
-           ms.skill_name as mentor_skill
-    FROM skill_requests r
-    JOIN users l ON l.id = r.learner_id
-    LEFT JOIN mentor_skills ms ON ms.id = r.mentor_skill_id
-    LEFT JOIN users m ON m.id = ms.mentor_id
-    ORDER BY r.id DESC
-");
-$requests = mysqli_fetch_all($q, MYSQLI_ASSOC);
+// 3. Requests with learner + mentor names
+$requests  = find_all('skill_requests', [], ['sort' => ['_id' => -1]]);
+$skillMap  = skills_by_id(array_column($requests, 'mentor_skill_id'));
+$userMap   = users_by_id(array_merge(array_column($requests, 'learner_id'), array_column($skillMap, 'mentor_id')));
+foreach ($requests as &$req) {
+    $learner = $userMap[(int)$req['learner_id']] ?? null;
+    $skill   = $skillMap[(int)$req['mentor_skill_id']] ?? null;
+    $mentor  = $skill ? ($userMap[(int)$skill['mentor_id']] ?? null) : null;
+    $req['learner_first'] = $learner['first_name'] ?? 'Deleted';
+    $req['learner_last']  = $learner['last_name'] ?? 'user';
+    $req['mentor_first']  = $mentor['first_name'] ?? null;
+    $req['mentor_last']   = $mentor['last_name'] ?? null;
+    $req['mentor_skill']  = $skill['skill_name'] ?? null;
+}
+unset($req);
 
-// 4. Fetch Available Mentors for Assignment
-$qMentors = mysqli_query($conn, "
-    SELECT ms.id, ms.skill_name, u.first_name, u.last_name 
-    FROM mentor_skills ms 
-    JOIN users u ON u.id = ms.mentor_id 
-    WHERE u.is_active=1
-");
-$mentors = mysqli_fetch_all($qMentors, MYSQLI_ASSOC);
+// 4. Mentor courses available for assignment
+$mentors = [];
+$mentorUsers = users_by_id(active_mentor_ids());
+foreach (find_all('mentor_skills', ['mentor_id' => ['$in' => array_keys($mentorUsers)]]) as $s) {
+    $mentors[] = ['id' => $s['_id'], 'skill_name' => $s['skill_name'],
+                  'first_name' => $mentorUsers[(int)$s['mentor_id']]['first_name'],
+                  'last_name'  => $mentorUsers[(int)$s['mentor_id']]['last_name']];
+}
 
 // 5. Statistics
-$qStats = mysqli_query($conn, "
-    SELECT 
-        COUNT(*) as total,
-        SUM(status='Pending') as pending,
-        SUM(status='Accepted') as accepted,
-        SUM(status='Rejected') as rejected
-    FROM skill_requests
-");
-$stats = mysqli_fetch_assoc($qStats);
+$stats = ['total' => count($requests), 'pending' => 0, 'accepted' => 0, 'rejected' => 0];
+foreach ($requests as $r) {
+    $k = strtolower($r['status']);
+    if (isset($stats[$k])) $stats[$k]++;
+}
+?>
 ?>
 
 <!DOCTYPE html>
@@ -95,23 +93,7 @@ $stats = mysqli_fetch_assoc($qStats);
 </head>
 <body>
 
-<div class="sidebar">
-    <h4 class="text-primary mb-4">SkillSwap Admin</h4>
-    <a href="admin.php" class="<?php echo (basename($_SERVER['PHP_SELF']) == 'admin.php') ? 'active' : ''; ?>">
-        <i class="fas fa-chart-line"></i> Dashboard
-    </a>
-    <a href="admin_users.php" class="<?php echo (basename($_SERVER['PHP_SELF']) == 'admin_users.php') ? 'active' : ''; ?>">
-        <i class="fas fa-users"></i> Manage Users
-    </a>
-    <a href="admin_manage_skills.php" class="<?php echo (basename($_SERVER['PHP_SELF']) == 'admin_manage_skills.php') ? 'active' : ''; ?>">
-        <i class="fas fa-book-open"></i> Manage All Skills
-    </a>
-    <a href="admin_requests.php" class="<?php echo (basename($_SERVER['PHP_SELF']) == 'admin_requests.php') ? 'active' : ''; ?>">
-        <i class="fas fa-exchange-alt"></i> Skill Requests
-    </a>
-    <hr style="border-color: #334155;">
-    <a href="logout.php" class="text-danger mt-5"><i class="fas fa-sign-out-alt"></i> Logout</a>
-</div>
+<?php include "admin_sidebar.php"; ?>
 <div class="main-content">
     <h2 class="fw-bold mb-4">Skill Swap Requests</h2>
 
@@ -119,25 +101,25 @@ $stats = mysqli_fetch_assoc($qStats);
         <div class="col-md-3">
             <div class="card stat-card p-3 bg-white border-start border-primary border-4">
                 <small class="text-muted text-uppercase fw-bold">Total Requests</small>
-                <h3 class="fw-bold m-0"><?php echo $stats['total'] ?? 0; ?></h3>
+                <h3 class="fw-bold m-0"><?php echo (int)($stats['total'] ?? 0); ?></h3>
             </div>
         </div>
         <div class="col-md-3">
             <div class="card stat-card p-3 bg-white border-start border-warning border-4">
                 <small class="text-muted text-uppercase fw-bold">Pending</small>
-                <h3 class="fw-bold m-0"><?php echo $stats['pending'] ?? 0; ?></h3>
+                <h3 class="fw-bold m-0"><?php echo (int)($stats['pending'] ?? 0); ?></h3>
             </div>
         </div>
         <div class="col-md-3">
             <div class="card stat-card p-3 bg-white border-start border-success border-4">
                 <small class="text-muted text-uppercase fw-bold">Accepted</small>
-                <h3 class="fw-bold m-0"><?php echo $stats['accepted'] ?? 0; ?></h3>
+                <h3 class="fw-bold m-0"><?php echo (int)($stats['accepted'] ?? 0); ?></h3>
             </div>
         </div>
         <div class="col-md-3">
             <div class="card stat-card p-3 bg-white border-start border-danger border-4">
                 <small class="text-muted text-uppercase fw-bold">Rejected</small>
-                <h3 class="fw-bold m-0"><?php echo $stats['rejected'] ?? 0; ?></h3>
+                <h3 class="fw-bold m-0"><?php echo (int)($stats['rejected'] ?? 0); ?></h3>
             </div>
         </div>
     </div>
@@ -165,7 +147,7 @@ $stats = mysqli_fetch_assoc($qStats);
                     <tr>
                         <td>
                             <div class="fw-bold"><?php echo htmlspecialchars($req['learner_first'] . ' ' . $req['learner_last']); ?></div>
-                            <small class="text-muted"><?php echo date('d M, Y', strtotime($req['requested_at'])); ?></small>
+                            <small class="text-muted"><?php echo e(fmt_date($req['requested_at'] ?? null)); ?></small>
                         </td>
                         <td>
                             <div class="fw-bold text-primary"><?php echo htmlspecialchars($req['skill_name']); ?></div>
@@ -190,36 +172,43 @@ $stats = mysqli_fetch_assoc($qStats);
                                 ][$req['status']] ?? 'bg-secondary';
                             ?>
                             <span class="badge-status badge <?php echo $statusClass; ?>">
-                                <?php echo strtoupper($req['status']); ?>
+                                <?php echo e(strtoupper($req['status'])); ?>
                             </span>
                         </td>
                         <td>
                             <div class="d-flex gap-2">
                                 <?php if($req['status'] == 'Pending'): ?>
-                                    <a href="?action=approve&id=<?php echo $req['id']; ?>" class="btn btn-sm btn-success"><i class="fas fa-check"></i></a>
-                                    <a href="?action=reject&id=<?php echo $req['id']; ?>" class="btn btn-sm btn-outline-warning"><i class="fas fa-times"></i></a>
+                                    <form method="POST" class="d-flex gap-2">
+                                        <?php echo csrf_field(); ?>
+                                        <input type="hidden" name="id" value="<?php echo (int)$req['id']; ?>">
+                                        <button type="submit" name="action" value="approve" class="btn btn-sm btn-success"><i class="fas fa-check"></i></button>
+                                        <button type="submit" name="action" value="reject" class="btn btn-sm btn-outline-warning"><i class="fas fa-times"></i></button>
+                                    </form>
                                 <?php endif; ?>
 
                                 <?php if(empty($req['mentor_skill_id'])): ?>
-                                    <button class="btn btn-sm btn-primary" onclick="toggleAssign(<?php echo $req['id']; ?>)">
+                                    <button type="button" class="btn btn-sm btn-primary" onclick="toggleAssign(<?php echo (int)$req['id']; ?>)">
                                         <i class="fas fa-user-plus"></i> Assign
                                     </button>
                                 <?php endif; ?>
 
-                                <a href="?action=delete&id=<?php echo $req['id']; ?>" class="btn btn-sm btn-outline-danger" onclick="return confirm('Delete this request?')">
-                                    <i class="fas fa-trash-alt"></i>
-                                </a>
+                                <form method="POST" onsubmit="return confirm('Delete this request?')">
+                                    <?php echo csrf_field(); ?>
+                                    <input type="hidden" name="id" value="<?php echo (int)$req['id']; ?>">
+                                    <button type="submit" name="action" value="delete" class="btn btn-sm btn-outline-danger"><i class="fas fa-trash-alt"></i></button>
+                                </form>
                             </div>
 
-                            <div id="assign_box_<?php echo $req['id']; ?>" class="assign-form-box mt-3 shadow-sm border">
-                                <form method="GET" class="d-flex gap-2">
+                            <div id="assign_box_<?php echo (int)$req['id']; ?>" class="assign-form-box mt-3 shadow-sm border">
+                                <form method="POST" class="d-flex gap-2">
+                                    <?php echo csrf_field(); ?>
                                     <input type="hidden" name="action" value="assign">
-                                    <input type="hidden" name="id" value="<?php echo $req['id']; ?>">
+                                    <input type="hidden" name="id" value="<?php echo (int)$req['id']; ?>">
                                     <select name="mentor_id" class="form-select form-select-sm" required>
                                         <option value="">Select Mentor...</option>
                                         <?php foreach($mentors as $mentor): ?>
-                                            <option value="<?php echo $mentor['id']; ?>">
-                                                <?php echo htmlspecialchars($mentor['skill_name'] . ' - ' . $mentor['first_name']); ?>
+                                            <option value="<?php echo (int)$mentor['id']; ?>">
+                                                <?php echo e($mentor['skill_name'] . ' - ' . $mentor['first_name'] . ' ' . $mentor['last_name']); ?>
                                             </option>
                                         <?php endforeach; ?>
                                     </select>
