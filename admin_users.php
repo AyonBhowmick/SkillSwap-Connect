@@ -30,7 +30,6 @@ $msg = take_flash('success');
 $users = find_all('users', ['role' => ['$ne' => 'admin']],
                   ['sort' => ['_id' => -1], 'projection' => ['role' => 1, 'first_name' => 1, 'last_name' => 1, 'email' => 1, 'is_active' => 1]]);
 ?>
-?>
 
 <!DOCTYPE html>
 <html lang="en">

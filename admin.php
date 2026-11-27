@@ -23,7 +23,6 @@ $pendingSkills   = col('mentor_skills')->countDocuments(['is_approved' => 0]);
 $totalRequests   = col('skill_requests')->countDocuments();
 $pendingRequests = col('skill_requests')->countDocuments(['status' => 'Pending']);
 ?>
-?>
 
 <!DOCTYPE html>
 <html lang="en">

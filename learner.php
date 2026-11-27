@@ -115,7 +115,6 @@ unset($s);
 
 $statusClass = ['Accepted' => 'status-accepted', 'Pending' => 'status-pending', 'Rejected' => 'status-rejected'];
 ?>
-?>
 <!DOCTYPE html>
 <html lang="en">
 <head>

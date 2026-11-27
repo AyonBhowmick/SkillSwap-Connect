@@ -23,7 +23,6 @@ $data = [
     'm_last'     => $mentor['last_name'],
 ];
 ?>
-?>
 
 <!DOCTYPE html>
 <html lang="en">

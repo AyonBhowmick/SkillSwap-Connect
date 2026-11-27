@@ -166,7 +166,6 @@ if (isset($_GET['edit_skill_id'])) {
     $editSkill = find_one('mentor_skills', ['_id' => (int)$_GET['edit_skill_id'], 'mentor_id' => $mentorId]);
 }
 ?>
-?>
 
 <!DOCTYPE html>
 <html lang="en">

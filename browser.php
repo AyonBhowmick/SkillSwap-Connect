@@ -130,7 +130,6 @@ if ($isLoggedIn && $userRole === 'learner') {
     }
 }
 ?>
-?>
 <!DOCTYPE html>
 <html lang="en">
 <head>

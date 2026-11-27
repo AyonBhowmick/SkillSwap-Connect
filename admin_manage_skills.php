@@ -36,7 +36,6 @@ foreach ($allSkills as &$row) {
 }
 unset($row);
 ?>
-?>
 
 <!DOCTYPE html>
 <html lang="en">

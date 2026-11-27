@@ -63,7 +63,6 @@ foreach ($requests as $r) {
     if (isset($stats[$k])) $stats[$k]++;
 }
 ?>
-?>
 
 <!DOCTYPE html>
 <html lang="en">
